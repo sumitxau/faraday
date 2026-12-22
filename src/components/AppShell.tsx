@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { X } from 'lucide-react';
 import {
   createChat,
   deleteChat,
@@ -22,6 +21,7 @@ import {
   getOllamaBaseUrl,
   getOllamaSettings,
   saveLastSelectedModel,
+  type OllamaSettings,
 } from '../lib/settings';
 import {
   getSavedTheme,
@@ -39,6 +39,7 @@ import type {
 } from '../types/chat';
 import { ChatView } from './ChatView';
 import { Header } from './Header';
+import { SettingsDrawer } from './SettingsDrawer';
 import { Sidebar } from './Sidebar';
 
 export interface AppShellProps {
@@ -49,7 +50,7 @@ const POLL_INTERVAL_MS = 4000;
 const NARROW_BREAKPOINT_PX = 760;
 
 export function AppShell({ mode }: AppShellProps) {
-  const [settings] = useState(() => getOllamaSettings());
+  const [settings, setSettings] = useState<OllamaSettings>(() => getOllamaSettings());
   const baseUrl = useMemo(() => getOllamaBaseUrl(settings), [settings]);
 
   const [themeId, setThemeId] = useState<ThemeId>(() => getSavedTheme());
@@ -350,6 +351,33 @@ export function AppShell({ mode }: AppShellProps) {
     await Promise.all([refreshChats(), pollOllama(false)]);
   }, [pollOllama, refreshChats]);
 
+  const handleDataChanged = useCallback(
+    async (wiped: boolean) => {
+      if (wiped) {
+        setSearchQuery('');
+        setActiveChatId(null);
+        setMessages([]);
+        setLiveStats(undefined);
+        setChats([]);
+        setPreset(await getModelPreset(selectedModelRef.current));
+        return;
+      }
+      const rows = await refreshChats();
+      const nextActive =
+        activeChatId && rows.some((c) => c.id === activeChatId)
+          ? activeChatId
+          : (rows[0]?.id ?? null);
+      setActiveChatId(nextActive);
+      if (nextActive) {
+        setMessages(await getChatMessages(nextActive));
+      } else {
+        setMessages([]);
+      }
+      setPreset(await getModelPreset(selectedModelRef.current));
+    },
+    [activeChatId, refreshChats],
+  );
+
   const activeChat = chats.find((c) => c.id === activeChatId) ?? null;
 
   const latestStats = useMemo(() => {
@@ -423,56 +451,16 @@ export function AppShell({ mode }: AppShellProps) {
         </main>
       </div>
 
-      {/* Minimal Settings Slide-over Placeholder (full controls land in Phase 5) */}
-      {settingsOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end">
-          <div
-            className="absolute inset-0 bg-black/30"
-            onClick={() => setSettingsOpen(false)}
-          />
-          <section
-            role="dialog"
-            aria-modal="true"
-            aria-label="Settings"
-            className="relative z-10 flex h-full w-full max-w-xs flex-col border-l bg-[var(--bg)] text-[var(--text)]"
-          >
-            <div className="flex items-center justify-between border-b px-4 py-3">
-              <h2 className="text-sm font-semibold">Settings</h2>
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(false)}
-                aria-label="Close settings"
-                className="faraday-btn flex h-7 w-7 items-center justify-center rounded-md text-[var(--muted)] hover:text-[var(--text)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="space-y-4 p-4 text-xs">
-              <div className="rounded-md border bg-[var(--surface)] p-3">
-                <div className="font-medium">Endpoint Lock</div>
-                <div className="mt-1 font-mono text-[11px] text-[var(--muted)]">
-                  {baseUrl}
-                </div>
-              </div>
-              <div className="rounded-md border bg-[var(--surface)] p-3">
-                <div className="font-medium">Active Model Preset</div>
-                <div className="mt-1 font-mono text-[11px] text-[var(--muted)]">
-                  {selectedModel || 'None selected'}
-                </div>
-                <div className="mt-2 grid grid-cols-2 gap-2 font-mono text-[11px] text-[var(--muted)]">
-                  <span>temp: {preset?.temperature ?? 0.7}</span>
-                  <span>ctx: {numCtx}</span>
-                  <span>threads: {preset?.numThread ? preset.numThread : 'auto'}</span>
-                  <span>think: {thinkEnabled ? 'on' : 'off'}</span>
-                </div>
-              </div>
-              <p className="leading-relaxed text-[var(--muted)]">
-                Per-model tuning sliders, system prompt, JSON export/import, and wipe controls are added in Phase 5.
-              </p>
-            </div>
-          </section>
-        </div>
-      )}
+      <SettingsDrawer
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        settings={settings}
+        onSettingsSaved={setSettings}
+        selectedModel={selectedModel}
+        preset={preset}
+        onPresetUpdated={setPreset}
+        onDataChanged={handleDataChanged}
+      />
     </div>
   );
 }

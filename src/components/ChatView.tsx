@@ -1,14 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import {
   ArrowDown,
   ArrowUp,
   Check,
   Copy,
   Eraser,
+  FileText,
+  Globe,
+  Paperclip,
   RefreshCw,
   ShieldCheck,
   Square,
   Terminal,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -19,6 +23,13 @@ import {
   presetToGenerateOptions,
 } from '../lib/db';
 import { computeTokensPerSecond, streamChat } from '../lib/ollama';
+import {
+  ALLOWED_ATTACHMENT_ACCEPT,
+  extractCurrentTabContext,
+  formatPromptWithAttachments,
+  readLocalTextFile,
+  type AttachedContextChip,
+} from '../lib/tabContext';
 import type {
   ChatMessageRecord,
   ChatRecord,
@@ -92,11 +103,16 @@ export function ChatView({
   const [copiedStartCmd, setCopiedStartCmd] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [showJumpButton, setShowJumpButton] = useState(false);
+  const [attachments, setAttachments] = useState<AttachedContextChip[]>([]);
+  const [attachingTab, setAttachingTab] = useState(false);
+  const [draggingFile, setDraggingFile] = useState(false);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const shouldAutoScrollRef = useRef(true);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef(0);
   const activeChatIdRef = useRef<string | null>(activeChat?.id ?? null);
   activeChatIdRef.current = activeChat?.id ?? null;
 
@@ -322,11 +338,100 @@ export function ChatView({
     [baseUrl, onAfterTurn, onLiveStatsChange, onMessagesChange, preset],
   );
 
+  const handleAttachFiles = useCallback(async (files: FileList | File[]) => {
+    const fileArray = Array.from(files);
+    if (fileArray.length === 0) return;
+
+    setError(null);
+    const loaded: AttachedContextChip[] = [];
+    const errors: string[] = [];
+
+    for (const file of fileArray) {
+      try {
+        const chip = await readLocalTextFile(file);
+        loaded.push(chip);
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : `Failed to attach "${file.name}".`);
+      }
+    }
+
+    if (loaded.length > 0) {
+      setAttachments((prev) => [...prev, ...loaded]);
+    }
+    if (errors.length > 0) {
+      setError(errors.join(' '));
+    }
+  }, []);
+
+  const handleFileInputChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      if (event.target.files) {
+        void handleAttachFiles(event.target.files);
+      }
+      event.target.value = '';
+    },
+    [handleAttachFiles],
+  );
+
+  const handleAttachCurrentTab = useCallback(async () => {
+    if (attachingTab) return;
+    setError(null);
+    setAttachingTab(true);
+    try {
+      const chip = await extractCurrentTabContext();
+      setAttachments((prev) => [...prev, chip]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to attach current tab.');
+    } finally {
+      setAttachingTab(false);
+    }
+  }, [attachingTab]);
+
+  const handleRemoveAttachment = useCallback((id: string) => {
+    setAttachments((prev) => prev.filter((chip) => chip.id !== id));
+  }, []);
+
+  const handleDragEnter = useCallback((event: DragEvent<HTMLDivElement>) => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setDraggingFile(true);
+  }, []);
+
+  const handleDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  }, []);
+
+  const handleDragLeave = useCallback((event: DragEvent<HTMLDivElement>) => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setDraggingFile(false);
+    }
+  }, []);
+
+  const handleDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      if (!event.dataTransfer.types.includes('Files')) return;
+      event.preventDefault();
+      dragDepthRef.current = 0;
+      setDraggingFile(false);
+      if (event.dataTransfer.files.length > 0) {
+        void handleAttachFiles(event.dataTransfer.files);
+      }
+    },
+    [handleAttachFiles],
+  );
+
   const handleSend = useCallback(
     async (explicitText?: string) => {
       if (streaming) return;
-      const text = (explicitText ?? input).trim();
-      if (!text) return;
+      const rawText = (explicitText ?? input).trim();
+      const pendingAttachments = explicitText === undefined ? attachments : [];
+      if (!rawText && pendingAttachments.length === 0) return;
 
       const modelToUse = selectedModel.trim();
       if (!modelToUse) {
@@ -339,31 +444,38 @@ export function ChatView({
         return;
       }
 
+      const finalPrompt = formatPromptWithAttachments(rawText, pendingAttachments);
+      const titleSource = rawText || pendingAttachments[0]?.label || 'Attached context';
+
       setError(null);
       setInput('');
+      if (pendingAttachments.length > 0) {
+        setAttachments([]);
+      }
       setConfirmClear(false);
 
-      const chat = await onEnsureChat(text);
+      const chat = await onEnsureChat(titleSource);
       activeChatIdRef.current = chat.id;
       const isFirstMessage = messages.length === 0;
 
       const savedUser = await addMessage({
         chatId: chat.id,
         role: 'user',
-        content: text,
+        content: finalPrompt,
       });
 
       const nextHistory = [...messages, savedUser];
       onMessagesChange(nextHistory);
 
       if (isFirstMessage) {
-        await maybeAutoTitleChat(chat.id, text);
+        await maybeAutoTitleChat(chat.id, titleSource);
       }
 
       await onAfterTurn();
       await runAssistantStream(chat, nextHistory, modelToUse);
     },
     [
+      attachments,
       baseUrl,
       input,
       messages,
@@ -450,7 +562,23 @@ export function ChatView({
   const hasMessages = messages.length > 0 || streamingMessage !== null;
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div
+      className="relative flex min-h-0 flex-1 flex-col"
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {/* Drag-and-drop overlay */}
+      {draggingFile && (
+        <div className="pointer-events-none absolute inset-2 z-30 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[var(--text)] bg-[var(--bg)]/90 text-center">
+          <Upload className="h-6 w-6" />
+          <div className="text-sm font-medium">Drop local file to attach</div>
+          <div className="font-mono text-[11px] text-[var(--muted)]">
+            .txt · .md · .py · .ts · .js · .json · .log
+          </div>
+        </div>
+      )}
       {/* Offline Banner */}
       {!ollamaOnline && (
         <div className="mx-3 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-[var(--surface)] px-3 py-2 text-xs">
@@ -590,6 +718,39 @@ export function ChatView({
       {/* Composer */}
       <div className="shrink-0 border-t bg-[var(--bg)] px-3 py-2.5">
         <div className="mx-auto w-full max-w-3xl">
+          {/* Removable Attached Context Chips */}
+          {attachments.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-1.5">
+              {attachments.map((chip) => (
+                <div
+                  key={chip.id}
+                  title={chip.subtitle ?? chip.label}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-md border bg-[var(--surface)] px-2 py-1 text-[11px]"
+                >
+                  {chip.kind === 'tab' ? (
+                    <Globe className="h-3 w-3 shrink-0 text-[var(--muted)]" />
+                  ) : (
+                    <FileText className="h-3 w-3 shrink-0 text-[var(--muted)]" />
+                  )}
+                  <span className="max-w-[180px] truncate font-medium">{chip.label}</span>
+                  <span className="shrink-0 font-mono text-[10px] text-[var(--muted)]">
+                    {chip.charCount >= 1000
+                      ? `${(chip.charCount / 1000).toFixed(1)}k ch`
+                      : `${chip.charCount} ch`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveAttachment(chip.id)}
+                    aria-label={`Remove attachment ${chip.label}`}
+                    className="ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--muted)] hover:bg-[var(--bg)] hover:text-[var(--text)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           <div className="flex items-end gap-2 rounded-xl border bg-[var(--surface)] px-3 py-2 focus-within:border-[var(--muted)]">
             <textarea
               ref={composerRef}
@@ -626,7 +787,7 @@ export function ChatView({
               <button
                 type="button"
                 onClick={() => void handleSend()}
-                disabled={!input.trim() || !selectedModel || !ollamaOnline}
+                disabled={(!input.trim() && attachments.length === 0) || !selectedModel || !ollamaOnline}
                 aria-label="Send message"
                 title="Send message (Enter)"
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--text)] bg-[var(--text)] text-[var(--bg)] transition-opacity disabled:cursor-not-allowed disabled:opacity-30"
@@ -637,12 +798,43 @@ export function ChatView({
           </div>
 
           {/* Composer Footer Bar */}
-          <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[10px] text-[var(--muted)]">
-            <span className="font-mono">
-              {streaming
-                ? 'Esc to stop'
-                : 'Enter to send · Shift+Enter newline · Ctrl+K new chat'}
-            </span>
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 px-1 text-[10px] text-[var(--muted)]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleAttachCurrentTab()}
+                disabled={streaming || attachingTab}
+                title="Read active tab text on demand (never auto-scrapes)"
+                className="faraday-btn inline-flex items-center gap-1 rounded border bg-[var(--surface)] px-2 py-0.5 text-[10px] text-[var(--text)] hover:border-[var(--muted)] disabled:opacity-50"
+              >
+                <Globe className="h-3 w-3 text-[var(--muted)]" />
+                {attachingTab ? 'Reading tab...' : 'Attach Tab'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={streaming}
+                title="Attach local text/code file (.txt, .md, .py, .ts, .js, .json, .log)"
+                className="faraday-btn inline-flex items-center gap-1 rounded border bg-[var(--surface)] px-2 py-0.5 text-[10px] text-[var(--text)] hover:border-[var(--muted)] disabled:opacity-50"
+              >
+                <Paperclip className="h-3 w-3 text-[var(--muted)]" />
+                Attach File
+              </button>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept={ALLOWED_ATTACHMENT_ACCEPT}
+                onChange={handleFileInputChange}
+                className="hidden"
+              />
+
+              <span className="hidden font-mono sm:inline">
+                {streaming ? 'Esc to stop' : 'Enter send · Ctrl+K new'}
+              </span>
+            </div>
 
             {activeChat && messages.length > 0 && !streaming && (
               confirmClear ? (
