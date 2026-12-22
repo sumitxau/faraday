@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, MessageSquare, ShieldCheck, Terminal, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import {
   createChat,
   deleteChat,
@@ -31,11 +31,13 @@ import {
 import type {
   ChatMessageRecord,
   ChatRecord,
+  ChatStats,
   ModelPreset,
   OllamaModel,
   RunningModel,
   ThemeId,
 } from '../types/chat';
+import { ChatView } from './ChatView';
 import { Header } from './Header';
 import { Sidebar } from './Sidebar';
 
@@ -44,7 +46,6 @@ export interface AppShellProps {
 }
 
 const POLL_INTERVAL_MS = 4000;
-const START_OLLAMA_COMMAND = 'sudo systemctl start ollama';
 const NARROW_BREAKPOINT_PX = 760;
 
 export function AppShell({ mode }: AppShellProps) {
@@ -72,10 +73,11 @@ export function AppShell({ mode }: AppShellProps) {
   const [unloading, setUnloading] = useState(false);
   const [ollamaOnline, setOllamaOnline] = useState(true);
   const [ollamaVersion, setOllamaVersion] = useState<string | undefined>(undefined);
-  const [copiedStartCmd, setCopiedStartCmd] = useState(false);
+  const [liveStats, setLiveStats] = useState<ChatStats | undefined>(undefined);
 
   const selectedModelRef = useRef(selectedModel);
   selectedModelRef.current = selectedModel;
+  const skipLoadChatIdRef = useRef<string | null>(null);
 
   // Responsive layout watcher (Full Tab collapses sidebar to overlay when narrow).
   useEffect(() => {
@@ -120,8 +122,13 @@ export function AppShell({ mode }: AppShellProps) {
 
   // Load messages whenever active chat changes.
   useEffect(() => {
+    setLiveStats(undefined);
     if (!activeChatId) {
       setMessages([]);
+      return;
+    }
+    if (skipLoadChatIdRef.current === activeChatId) {
+      skipLoadChatIdRef.current = null;
       return;
     }
     let cancelled = false;
@@ -327,15 +334,21 @@ export function AppShell({ mode }: AppShellProps) {
     }
   }, []);
 
-  const handleCopyStartCommand = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(START_OLLAMA_COMMAND);
-      setCopiedStartCmd(true);
-      window.setTimeout(() => setCopiedStartCmd(false), 1800);
-    } catch {
-      // Ignore clipboard failures in restricted contexts.
+  const handleEnsureChat = useCallback(async (): Promise<ChatRecord> => {
+    if (activeChatId) {
+      const existing = chats.find((c) => c.id === activeChatId);
+      if (existing) return existing;
     }
-  }, []);
+    const model = selectedModelRef.current || models[0]?.name || '';
+    const created = await createChat(model);
+    skipLoadChatIdRef.current = created.id;
+    setActiveChatId(created.id);
+    return created;
+  }, [activeChatId, chats, models]);
+
+  const handleAfterTurn = useCallback(async () => {
+    await Promise.all([refreshChats(), pollOllama(false)]);
+  }, [pollOllama, refreshChats]);
 
   const activeChat = chats.find((c) => c.id === activeChatId) ?? null;
 
@@ -344,8 +357,8 @@ export function AppShell({ mode }: AppShellProps) {
       const stats = messages[i]?.stats;
       if (stats) return stats;
     }
-    return undefined;
-  }, [messages]);
+    return liveStats;
+  }, [liveStats, messages]);
 
   const contextUsed = (latestStats?.promptEvalCount ?? 0) + (latestStats?.evalCount ?? 0);
   const numCtx = preset?.numCtx ?? 4096;
@@ -391,64 +404,22 @@ export function AppShell({ mode }: AppShellProps) {
           ollamaOnline={ollamaOnline}
         />
 
-        {/* Main Workspace (Streaming ChatView plugs in here in Phase 4) */}
-        <main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-          {!ollamaOnline && (
-            <div className="mx-4 mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-[var(--surface)] px-3 py-2.5 text-xs">
-              <div className="flex items-center gap-2">
-                <Terminal className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
-                <span>
-                  Ollama is not reachable at{' '}
-                  <code className="font-mono">{baseUrl}</code>.
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleCopyStartCommand()}
-                className="faraday-btn inline-flex items-center gap-1.5 rounded border bg-[var(--bg)] px-2 py-1 font-mono text-[11px]"
-              >
-                {START_OLLAMA_COMMAND}
-                {copiedStartCmd ? (
-                  <Check className="h-3 w-3" />
-                ) : (
-                  <Copy className="h-3 w-3 text-[var(--muted)]" />
-                )}
-              </button>
-            </div>
-          )}
-
-          <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center px-6 py-12 text-center">
-            <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-lg border bg-[var(--surface)]">
-              {activeChat ? (
-                <MessageSquare className="h-4 w-4 text-[var(--muted)]" />
-              ) : (
-                <ShieldCheck className="h-4 w-4 text-[var(--muted)]" />
-              )}
-            </div>
-
-            <h1 className="text-lg font-semibold tracking-tight">
-              {activeChat ? activeChat.title : 'Faraday'}
-            </h1>
-            <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[var(--muted)]">
-              {activeChat
-                ? `${messages.length} ${messages.length === 1 ? 'message' : 'messages'} in local IndexedDB · Model: ${activeChat.model || 'unassigned'}`
-                : 'Zero-telemetry, strictly loopback workspace for local Ollama models. Press Ctrl+K to start a chat or pick one from the sidebar.'}
-            </p>
-
-            <div className="mt-5 flex flex-wrap items-center justify-center gap-2 text-[11px] text-[var(--muted)]">
-              <span className="rounded-md border bg-[var(--surface)] px-2.5 py-1 font-mono">
-                {baseUrl}
-              </span>
-              {ollamaOnline && ollamaVersion && (
-                <span className="rounded-md border bg-[var(--surface)] px-2.5 py-1 font-mono">
-                  ollama v{ollamaVersion}
-                </span>
-              )}
-              <span className="rounded-md border bg-[var(--surface)] px-2.5 py-1 font-mono">
-                {models.length} {models.length === 1 ? 'model' : 'models'}
-              </span>
-            </div>
-          </div>
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <ChatView
+            activeChat={activeChat}
+            messages={messages}
+            selectedModel={selectedModel}
+            preset={preset}
+            baseUrl={baseUrl}
+            ollamaOnline={ollamaOnline}
+            ollamaVersion={ollamaVersion}
+            modelCount={models.length}
+            onMessagesChange={setMessages}
+            onEnsureChat={handleEnsureChat}
+            onAfterTurn={handleAfterTurn}
+            onRetryConnection={() => void pollOllama(true)}
+            onLiveStatsChange={setLiveStats}
+          />
         </main>
       </div>
 

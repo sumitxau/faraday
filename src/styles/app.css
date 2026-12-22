@@ -98,3 +98,140 @@
   outline: 1.5px solid var(--text);
   outline-offset: 1px;
 }
+
+/* Markdown typography */
+.faraday-markdown > :first-child {
+  margin-top: 0;
+}
+
+.faraday-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.faraday-markdown p {
+  margin: 0.6em 0;
+}
+
+.faraday-markdown h1,
+.faraday-markdown h2,
+.faraday-markdown h3,
+.faraday-markdown h4 {
+  margin: 1em 0 0.45em;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+}
+
+.faraday-markdown h1 { font-size: 1.25em; }
+.faraday-markdown h2 { font-size: 1.12em; }
+.faraday-markdown h3 { font-size: 1.02em; }
+
+.faraday-markdown ul,
+.faraday-markdown ol {
+  margin: 0.55em 0;
+  padding-left: 1.4em;
+}
+
+.faraday-markdown ul { list-style-type: disc; }
+.faraday-markdown ol { list-style-type: decimal; }
+
+.faraday-markdown li {
+  margin: 0.2em 0;
+}
+
+.faraday-markdown blockquote {
+  margin: 0.7em 0;
+  border-left: 2px solid var(--border);
+  padding-left: 0.85em;
+  color: var(--muted);
+}
+
+.faraday-markdown hr {
+  margin: 1em 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+.faraday-code-pre code {
+  display: block;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+/* Minimal theme-matched syntax highlighting (zero neon, zero remote CSS) */
+[data-theme="paper-light"] {
+  --syn-comment: #878580;
+  --syn-keyword: #5e409d;
+  --syn-string: #24837b;
+  --syn-number: #ad8301;
+  --syn-title: #205ea6;
+  --syn-meta: #6f6e69;
+  --syn-del: #af3029;
+  --syn-add: #66800b;
+}
+
+[data-theme="carbon-dark"],
+[data-theme="mono-terminal"] {
+  --syn-comment: #767676;
+  --syn-keyword: #d4d4d4;
+  --syn-string: #a3be8c;
+  --syn-number: #d08770;
+  --syn-title: #e5e5e5;
+  --syn-meta: #8e8e8e;
+  --syn-del: #cf6679;
+  --syn-add: #a3be8c;
+}
+
+.faraday-code-pre .hljs-comment,
+.faraday-code-pre .hljs-quote {
+  color: var(--syn-comment);
+  font-style: italic;
+}
+
+.faraday-code-pre .hljs-keyword,
+.faraday-code-pre .hljs-selector-tag,
+.faraday-code-pre .hljs-literal,
+.faraday-code-pre .hljs-type,
+.faraday-code-pre .hljs-built_in {
+  color: var(--syn-keyword);
+  font-weight: 500;
+}
+
+.faraday-code-pre .hljs-string,
+.faraday-code-pre .hljs-regexp,
+.faraday-code-pre .hljs-template-variable,
+.faraday-code-pre .hljs-attribute {
+  color: var(--syn-string);
+}
+
+.faraday-code-pre .hljs-number,
+.faraday-code-pre .hljs-symbol,
+.faraday-code-pre .hljs-variable {
+  color: var(--syn-number);
+}
+
+.faraday-code-pre .hljs-title,
+.faraday-code-pre .hljs-section,
+.faraday-code-pre .hljs-name {
+  color: var(--syn-title);
+  font-weight: 500;
+}
+
+.faraday-code-pre .hljs-meta,
+.faraday-code-pre .hljs-attr,
+.faraday-code-pre .hljs-params {
+  color: var(--syn-meta);
+}
+
+.faraday-code-pre .hljs-deletion {
+  color: var(--syn-del);
+}
+
+.faraday-code-pre .hljs-addition {
+  color: var(--syn-add);
+}
